@@ -117,6 +117,25 @@
     // 默认选中第一个盘
     if (drives.length) selectRoot(drives[0].letter + ":\\");
     focusSearch();
+    initSearchboxSwitch();
+  }
+
+  /* ============================================================
+     任务栏搜索框开关（墨滴开关：墨色从左下圆点扩散填充）
+     ============================================================ */
+  async function initSearchboxSwitch() {
+    const btn = $("#sw-searchbox");
+    if (!btn) return;
+    try {
+      const on = await invoke("get_searchbox_enabled");
+      btn.setAttribute("aria-checked", on ? "true" : "false");
+    } catch (_) { }
+    btn.addEventListener("click", async () => {
+      const next = btn.getAttribute("aria-checked") !== "true";
+      btn.setAttribute("aria-checked", next ? "true" : "false");
+      try { await invoke("set_searchbox_enabled", { enabled: next }); } catch (_) { }
+      setStatus(next ? "任务栏搜索框已开启" : "任务栏搜索框已关闭");
+    });
   }
 
   let drives = [];
@@ -403,9 +422,11 @@
           state.selection = new Set([path]);
         }
         updateSelectionUI();
+        // 单击：弹出快捷菜单（打开 / 定位 / 复制路径）
+        showQuickMenu(e.clientX, e.clientY, entry);
       });
-      // 双击：打开
-      row.addEventListener("dblclick", () => openPath(path));
+      // 双击：直接打开
+      row.addEventListener("dblclick", () => { closeQuickMenu(); openPath(path); });
       // 右键菜单
       row.addEventListener("contextmenu", (e) => {
         e.preventDefault();
@@ -455,6 +476,42 @@
     };
   }
   function hideCtx() { $("#ctx-menu").hidden = true; }
+
+  /* ---------------- 单击快捷菜单：打开 / 打开所在位置 / 复制路径 ---------------- */
+  let quickMenu = null;
+  function closeQuickMenu() {
+    if (quickMenu) {
+      quickMenu.remove();
+      quickMenu = null;
+    }
+  }
+  function showQuickMenu(x, y, entry) {
+    if (!entry) return;
+    closeQuickMenu();
+    const m = document.createElement("div");
+    m.className = "ctx-menu quick-menu";
+    m.innerHTML = `
+      <button data-act="open">打开文件</button>
+      <button data-act="reveal">打开文件所在位置</button>
+      <button data-act="copy">复制文件路径</button>`;
+    document.body.appendChild(m);
+    const r = m.getBoundingClientRect();
+    m.style.left = Math.min(x, window.innerWidth - r.width - 8) + "px";
+    m.style.top = Math.min(y, window.innerHeight - r.height - 8) + "px";
+    m.addEventListener("click", (e) => {
+      const act = e.target.closest("button")?.dataset.act;
+      if (!act) return;
+      if (act === "open") openPath(entry.path);
+      else if (act === "reveal") invoke("reveal_in_explorer", { path: entry.path });
+      else if (act === "copy") {
+        invoke("copy_paths", { paths: [entry.path] })
+          .then(() => setStatus("已复制文件路径"))
+          .catch(() => setStatus("复制失败"));
+      }
+      closeQuickMenu();
+    });
+    quickMenu = m;
+  }
 
   /* ---------------- 收藏 ---------------- */
   let favorites = [];
@@ -639,12 +696,14 @@
     document.addEventListener("contextmenu", (e) => e.preventDefault());
     document.addEventListener("click", (e) => {
       if (!e.target.closest("#ctx-menu")) hideCtx();
+      // 单击结果行会重新弹出快捷菜单，这里不重复关闭
+      if (quickMenu && !e.target.closest(".quick-menu") && !e.target.closest(".result-row")) closeQuickMenu();
     });
     document.addEventListener("keydown", (e) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") { e.preventDefault(); focusSearch(); }
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "h") { e.preventDefault(); $("#btn-history").click(); }
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "w") { e.preventDefault(); win.close(); }
-      if (e.key === "Escape") hideCtx();
+      if (e.key === "Escape") { hideCtx(); closeQuickMenu(); }
       if (e.key === "F5") { e.preventDefault(); $("#btn-refresh").click(); }
     });
 

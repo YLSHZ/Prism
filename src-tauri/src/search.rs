@@ -117,19 +117,38 @@ pub struct SearchEngine {
 }
 
 static ENGINE: OnceLock<Arc<SearchEngine>> = OnceLock::new();
+/// 首次指定的缓存目录。Tauri 在 setup 之前就会创建窗口，前端脚本可能抢先
+/// 调用 root_indexed / cache_loading 等命令，因此 engine() 需能惰性初始化，
+/// 否则会出现 “engine not initialized” 的 panic（WebView2 回调线程中不可 unwind）。
+static ENGINE_CACHE_DIR: OnceLock<PathBuf> = OnceLock::new();
+
+fn default_cache_dir() -> PathBuf {
+    std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+        .unwrap_or_else(std::env::temp_dir)
+        .join("index-cache")
+}
+
+fn build_engine() -> Arc<SearchEngine> {
+    let cache_dir = ENGINE_CACHE_DIR
+        .get()
+        .cloned()
+        .unwrap_or_else(default_cache_dir);
+    fs::create_dir_all(&cache_dir).ok();
+    Arc::new(SearchEngine {
+        indexes: Mutex::new(HashMap::new()),
+        active: Mutex::new(HashSet::new()),
+        cache_dir,
+        watchers: Mutex::new(HashMap::new()),
+        last_cache_write: Mutex::new(0),
+        loading: Mutex::new(HashSet::new()),
+    })
+}
 
 pub fn init_engine(cache_dir: PathBuf) {
-    let _ = ENGINE.get_or_init(|| {
-        fs::create_dir_all(&cache_dir).ok();
-        Arc::new(SearchEngine {
-            indexes: Mutex::new(HashMap::new()),
-            active: Mutex::new(HashSet::new()),
-            cache_dir: cache_dir.clone(),
-            watchers: Mutex::new(HashMap::new()),
-            last_cache_write: Mutex::new(0),
-            loading: Mutex::new(HashSet::new()),
-        })
-    });
+    let _ = ENGINE_CACHE_DIR.set(cache_dir);
+    let _ = ENGINE.get_or_init(build_engine);
 }
 
 /// 启动阶段在后台线程逐盘加载磁盘缓存（兼容 v1/v2），避免阻塞 UI 主线程。
@@ -226,7 +245,7 @@ pub fn refresh_stale_caches(cache_dir: &Path, app: &tauri::AppHandle) {
 }
 
 pub fn engine() -> &'static Arc<SearchEngine> {
-    ENGINE.get().expect("engine not initialized")
+    ENGINE.get_or_init(build_engine)
 }
 
 /// display 路径 -> 绝对路径（\\?\ 前缀，支持超长路径）

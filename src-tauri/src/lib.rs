@@ -9,7 +9,9 @@ use std::fs;
 use std::io::Write;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
-use tauri::Manager;
+use tauri::menu::{Menu, MenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{Manager, WindowEvent};
 use types::*;
 
 /// 结果包装
@@ -274,6 +276,166 @@ fn migrate_cache(src: &PathBuf, dst: &PathBuf) {
     }
 }
 
+// ---------------- 用户设置（持久化） ----------------
+
+fn settings_path() -> PathBuf {
+    data_root_dir().join("settings.json")
+}
+
+fn read_settings() -> serde_json::Value {
+    fs::read_to_string(settings_path())
+        .ok()
+        .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+        .unwrap_or_else(|| serde_json::json!({}))
+}
+
+fn write_settings(v: &serde_json::Value) {
+    if let Ok(s) = serde_json::to_string_pretty(v) {
+        let _ = fs::write(settings_path(), s);
+    }
+}
+
+fn settings_bool(key: &str, default: bool) -> bool {
+    read_settings()
+        .get(key)
+        .and_then(|v| v.as_bool())
+        .unwrap_or(default)
+}
+
+fn settings_set(key: &str, val: serde_json::Value) {
+    let mut v = read_settings();
+    if !v.is_object() {
+        v = serde_json::json!({});
+    }
+    if let Some(o) = v.as_object_mut() {
+        o.insert(key.to_string(), val);
+    }
+    write_settings(&v);
+}
+
+// ---------------- 任务栏搜索框 ----------------
+
+const SEARCHBOX_LABEL: &str = "searchbox";
+/// 搜索框与任务栏之间、以及任务栏本身的留白（逻辑像素）
+const SEARCHBOX_BOTTOM_MARGIN: f64 = 10.0;
+const TASKBAR_HEIGHT: f64 = 48.0;
+
+/// 把搜索框摆到当前显示器底部居中（任务栏上方）
+fn place_searchbox(w: &tauri::WebviewWindow) {
+    let Ok(Some(monitor)) = w.current_monitor() else {
+        return;
+    };
+    let Ok(size) = w.outer_size() else { return };
+    let scale = monitor.scale_factor();
+    let area = monitor.position();
+    let msize = monitor.size();
+    let bottom_gap = ((SEARCHBOX_BOTTOM_MARGIN + TASKBAR_HEIGHT) * scale) as i32;
+    let x = area.x + (msize.width as i32 - size.width as i32) / 2;
+    let y = area.y + msize.height as i32 - size.height as i32 - bottom_gap;
+    let _ = w.set_position(tauri::PhysicalPosition::new(x, y));
+}
+
+/// 调整搜索框窗口高度，保持底边不动（结果面板向上展开）
+#[tauri::command]
+fn set_searchbox_height(win: tauri::WebviewWindow, height: f64) {
+    let Ok(size) = win.outer_size() else { return };
+    let Ok(pos) = win.outer_position() else { return };
+    let scale = win.scale_factor().unwrap_or(1.0);
+    let bottom = pos.y + size.height as i32;
+    let new_h = (height.max(56.0) * scale).round() as u32;
+    let new_y = bottom - new_h as i32;
+    let _ = win.set_size(tauri::PhysicalSize::new(size.width, new_h));
+    let _ = win.set_position(tauri::PhysicalPosition::new(pos.x, new_y));
+}
+
+/// 手动拖动搜索框（透明置顶的 layered 窗口上用系统 HTCAPTION 拖动不稳定）
+#[tauri::command]
+fn move_searchbox(win: tauri::WebviewWindow, dx: f64, dy: f64) {
+    let Ok(pos) = win.outer_position() else { return };
+    let scale = win.scale_factor().unwrap_or(1.0);
+    let nx = pos.x + (dx * scale).round() as i32;
+    let ny = pos.y + (dy * scale).round() as i32;
+    let _ = win.set_position(tauri::PhysicalPosition::new(nx, ny));
+}
+
+#[tauri::command]
+fn get_searchbox_enabled() -> bool {
+    settings_bool("searchbox_enabled", true)
+}
+
+#[tauri::command]
+fn set_searchbox_enabled(app: tauri::AppHandle, enabled: bool) {
+    settings_set("searchbox_enabled", serde_json::Value::Bool(enabled));
+    if let Some(w) = app.get_webview_window(SEARCHBOX_LABEL) {
+        if enabled {
+            place_searchbox(&w);
+            let _ = w.show();
+        } else {
+            let _ = w.hide();
+        }
+    }
+}
+
+#[tauri::command]
+fn get_searchbox_root() -> String {
+    read_settings()
+        .get("searchbox_root")
+        .and_then(|v| v.as_str())
+        .map(String::from)
+        .unwrap_or_default()
+}
+
+#[tauri::command]
+fn set_searchbox_root(root: String) {
+    settings_set("searchbox_root", serde_json::Value::String(root));
+}
+
+// ---------------- 系统托盘 ----------------
+
+/// 显示并聚焦主窗口（托盘“显示主页面”、托盘图标左键共用）。
+fn show_main_window(app: &tauri::AppHandle) {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.unminimize();
+        let _ = w.show();
+        let _ = w.set_focus();
+    }
+}
+
+/// 创建常驻托盘图标与右键菜单：显示主页面 / 退出软件。
+fn init_tray(app: &tauri::App) -> tauri::Result<()> {
+    let show_item = MenuItem::with_id(app, "show", "显示主页面", true, None::<&str>)?;
+    let quit_item = MenuItem::with_id(app, "quit", "退出软件", true, None::<&str>)?;
+    let menu = Menu::with_items(app, &[&show_item, &quit_item])?;
+
+    let mut builder = TrayIconBuilder::with_id("prism-tray")
+        .tooltip("Prism 液态玻璃文件搜索")
+        .menu(&menu)
+        .show_menu_on_left_click(false)
+        .on_menu_event(|app, event| match event.id.as_ref() {
+            "show" => show_main_window(app),
+            // 完全退出：直接结束进程，不再走窗口关闭拦截
+            "quit" => app.exit(0),
+            _ => {}
+        })
+        .on_tray_icon_event(|tray, event| {
+            // 左键单击托盘图标 = 显示主页面
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = event
+            {
+                show_main_window(tray.app_handle());
+            }
+        });
+
+    if let Some(icon) = app.default_window_icon() {
+        builder = builder.icon(icon.clone());
+    }
+    builder.build(app)?;
+    Ok(())
+}
+
 // ---------------- 入口 ----------------
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -308,7 +470,27 @@ pub fn run() {
             // 缓存加载/实时监听/过期刷新全部放到后台线程，避免阻塞 UI 主线程，
             // 否则启动时要同步反序列化数百 MB 缓存导致页面未响应。
             load_all_caches(app.handle());
+            // 托盘常驻：关闭窗口只是隐藏，需从托盘菜单重新打开或退出
+            init_tray(app)?;
+            // 任务栏搜索框：跟随上次设置（默认开启），托盘运行期间保持显示
+            if settings_bool("searchbox_enabled", true) {
+                if let Some(w) = app.get_webview_window(SEARCHBOX_LABEL) {
+                    place_searchbox(&w);
+                    let _ = w.show();
+                }
+            }
+            // 启动时把焦点留在主窗口，避免搜索框抢焦点
+            if let Some(m) = app.get_webview_window("main") {
+                let _ = m.set_focus();
+            }
             Ok(())
+        })
+        // 右上角关闭（含 Alt+F4、Ctrl+W）不退出进程，只隐藏窗口到托盘
+        .on_window_event(|window, event| {
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                api.prevent_close();
+                let _ = window.hide();
+            }
         })
         .invoke_handler(tauri::generate_handler![
             search_files,
@@ -327,6 +509,12 @@ pub fn run() {
             history_add,
             history_remove,
             history_clear,
+            set_searchbox_height,
+            move_searchbox,
+            get_searchbox_enabled,
+            set_searchbox_enabled,
+            get_searchbox_root,
+            set_searchbox_root,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

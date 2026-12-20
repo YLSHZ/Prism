@@ -1,6 +1,6 @@
 [package]
 name = "prism"
-version = "0.1.1"
+version = "0.1.4"
 description = "Prism - 液态玻璃风格的 Windows 文件搜索工具"
 edition = "2021"
 rust-version = "1.77"
@@ -9,7 +9,7 @@ rust-version = "1.77"
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-tauri = { version = "2", features = [] }
+tauri = { version = "2", features = ["tray-icon"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 regex = "1"
