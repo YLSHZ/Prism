@@ -1,0 +1,95 @@
+name: Build Windows installer
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Generate icons
+        shell: pwsh
+        run: ./scripts/init-icons.ps1
+
+      - name: Build release binary
+        shell: pwsh
+        run: |
+          Push-Location src-tauri
+          cargo build --release
+          Pop-Location
+
+      - name: Download WebView2 offline installer
+        shell: pwsh
+        run: |
+          $url = 'https://go.microsoft.com/fwlink/?linkid=2124701'
+          $out = 'installer/MicrosoftEdgeWebView2RuntimeInstallerX64.exe'
+          Invoke-WebRequest -Uri $url -OutFile $out -MaximumRedirection 5
+          $size = (Get-Item $out).Length
+          Write-Host "WebView2 installer size: $size bytes"
+          if ($size -lt 50MB) { throw 'WebView2 installer download looks wrong' }
+
+      - name: Generate installer artwork
+        shell: pwsh
+        run: |
+          python -m pip install --quiet pillow numpy
+          python installer/gen_assets.py
+
+      - name: Install Inno Setup 7
+        shell: pwsh
+        run: |
+          $setup = Join-Path $env:RUNNER_TEMP 'innosetup.exe'
+          Invoke-WebRequest -Uri 'https://github.com/jrsoftware/issrc/releases/download/is-7_1_1/innosetup-7.1.1-x64.exe' -OutFile $setup
+          Start-Process -FilePath $setup -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/SP-' -Wait
+          $iscc = Get-ChildItem 'C:\Program Files\Inno Setup*\ISCC.exe','C:\Program Files (x86)\Inno Setup*\ISCC.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $iscc) { throw 'ISCC.exe not found' }
+          Write-Host "ISCC: $($iscc.FullName)"
+
+      - name: Compile installer
+        shell: pwsh
+        run: |
+          $iscc = (Get-ChildItem 'C:\Program Files\Inno Setup*\ISCC.exe','C:\Program Files (x86)\Inno Setup*\ISCC.exe' -ErrorAction SilentlyContinue | Select-Object -First 1).FullName
+          & $iscc '/DBinDir=..\src-tauri\target\release' installer/installer.iss
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed: $LASTEXITCODE" }
+          Get-ChildItem dist
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: prism-setup
+          path: dist/prism-setup.exe
+          if-no-files-found: error
+
+      - name: Attach installer to release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/prism-setup.exe
+          generate_release_notes: true

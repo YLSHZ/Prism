@@ -1,0 +1,63 @@
+# === Rust / Tauri 构建产物 ===
+target/
+**/target/
+src-tauri/target/
+
+# === 构建与安装包产物（发布走 GitHub Releases，不入库） ===
+*.exe
+*.msi
+*.msix
+*.zip
+prism-setup.exe
+
+# === 由 scripts/init-icons.ps1 生成的图标 ===
+src-tauri/icons/32x32.png
+src-tauri/icons/128x128.png
+src-tauri/icons/128x128@2x.png
+src-tauri/icons/icon.icns
+src-tauri/icons/icon.ico
+src-tauri/icons/Square*.png
+src-tauri/icons/StoreLogo.png
+
+# === 程序运行数据（写在 exe 同级目录） ===
+index-cache/
+favorites.json
+history.json
+
+# === 开发期临时文件 ===
+_d*.log
+_ui_check*.png
+_ui_final_verify.png
+verify_*.ps1
+bench_scan.ps1
+perf_bench.js
+diag.js
+inst-test*.log
+debug/
+.dumate/
+*.log
+
+# === 个人工作记录（不属于项目源码） ===
+Prism-*.md
+# === 安装包输出目录 ===
+dist/
+
+# === 安装器依赖（281MB，构建时自行下载，见 README） ===
+installer/MicrosoftEdgeWebView2RuntimeInstallerX64.exe
+installer/icon-256.png
+
+# === 安装器开发期截图与抓图脚本 ===
+installer/take_shot*.ps1
+installer/wizard-screen.png
+installer/wizard-welcome.png
+installer/wizard-finished.png
+
+# === Tauri 构建期生成的 schema ===
+src-tauri/gen/schemas/
+
+# === 开发期验证脚本 ===
+verify_*.js
+
+# === 本地工作文档与发布工具（不入库） ===
+GlassSearch-*.md
+scripts/publish-to-github.ps1

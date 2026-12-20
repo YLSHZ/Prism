@@ -1,0 +1,132 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Prism</title>
+<link rel="stylesheet" href="css/style.css?v=2" />
+</head>
+<body>
+  <!-- 液态玻璃背后的彩色背景（backdrop） -->
+  <div id="backdrop" aria-hidden="true">
+    <div class="blob blob-1"></div>
+    <div class="blob blob-2"></div>
+    <div class="blob blob-3"></div>
+    <div class="blob blob-4"></div>
+    <div class="grain"></div>
+  </div>
+
+  <div id="app">
+    <!-- 自绘标题栏（无边框窗口，可拖拽） -->
+    <header id="titlebar" data-tauri-drag-region>
+      <div class="tb-brand" data-tauri-drag-region>
+        <span class="tb-logo" id="tb-logo"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="10.5" cy="10.5" r="6.2"/><path d="M15 15l5 5" stroke-linecap="round"/></svg></span>
+        <span class="tb-title">Prism</span>
+        <span class="tb-sub">液态玻璃文件搜索</span>
+      </div>
+      <div class="tb-actions" data-tauri-drag-region>
+        <button id="btn-refresh" class="tb-btn" title="增量刷新索引 (F5) | Shift+点击全量重扫" aria-label="增量刷新索引">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M20 12a8 8 0 1 1-2.5-5.8M20 3v4h-4" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        </button>
+        <button id="btn-min" class="tb-btn" title="最小化" aria-label="最小化">
+          <svg viewBox="0 0 24 24"><path d="M6 12h12" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+        </button>
+        <button id="btn-max" class="tb-btn" title="最大化/还原" aria-label="最大化">
+          <svg viewBox="0 0 24 24"><rect x="6.5" y="6.5" width="11" height="11" rx="1.5" stroke="currentColor" stroke-width="1.8"/></svg>
+        </button>
+        <button id="btn-close" class="tb-btn tb-close" title="关闭 (Ctrl+W)" aria-label="关闭">
+          <svg viewBox="0 0 24 24"><path d="M7 7l10 10M17 7L7 17" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+        </button>
+      </div>
+    </header>
+
+    <div id="layout">
+      <!-- 左侧栏 -->
+      <aside id="sidebar" class="glass-panel">
+        <section id="side-location" class="side-sec">
+          <h2 class="side-title">位置</h2>
+          <div id="drive-list" class="drive-list"></div>
+        </section>
+        <section id="side-cats" class="side-sec side-sec-grow">
+          <h2 class="side-title">分类</h2>
+          <div id="stat-tabs" class="stat-tabs" role="tablist" aria-label="分类维度">
+            <button class="stat-tab active" data-dim="category">类型</button>
+            <button class="stat-tab" data-dim="size">大小</button>
+            <button class="stat-tab" data-dim="time">时间</button>
+            <button class="stat-tab" data-dim="ext">扩展名</button>
+          </div>
+          <div id="stat-list" class="stat-list"></div>
+        </section>
+        <section id="side-fav" class="side-sec">
+          <h2 class="side-title">收藏夹</h2>
+          <div id="fav-list" class="fav-list"></div>
+        </section>
+      </aside>
+
+      <!-- 主区域 -->
+      <main id="main">
+        <!-- 搜索区 -->
+        <div id="search-panel" class="glass-panel">
+          <div id="search-row">
+            <span class="search-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="10.5" cy="10.5" r="6.2"/><path d="M15 15l5 5" stroke-linecap="round"/></svg></span>
+            <input id="search-input" type="text" placeholder="搜索文件… 支持空格分词、*? 通配符" autocomplete="off" spellcheck="false" aria-label="搜索关键词" />
+            <button id="btn-search" class="btn-filled" title="搜索 (Enter)">搜索</button>
+            <div id="history-wrap">
+              <button id="btn-history" class="btn-glass icon" title="搜索历史 (Ctrl+H)" aria-label="搜索历史">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 12a8 8 0 1 0 2.3-5.7M4 4v4h4" stroke-linecap="round" stroke-linejoin="round"/><path d="M12 8v4l3 2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              </button>
+              <div id="history-pop" class="glass-panel pop-menu" hidden></div>
+            </div>
+          </div>
+
+          <!-- 类型过滤（分段控件） -->
+          <div id="filters">
+            <div id="cat-seg" class="seg" role="tablist" aria-label="文件类型筛选"></div>
+            <div class="filters-right">
+              <div class="seg seg-sm" id="kind-seg" role="tablist" aria-label="条目类型"> </div>
+              <label class="switch-line" title="隐藏文件 / 文件夹">
+                <span class="switch"><input type="checkbox" id="chk-hidden" /><span class="track"></span></span><span class="switch-label">隐藏</span>
+              </label>
+              <label class="switch-line" title="模糊匹配，* ? 作通配符">
+                <span class="switch"><input type="checkbox" id="chk-fuzzy" checked /><span class="track"></span></span><span class="switch-label">模糊</span>
+              </label>
+            </div>
+          </div>
+        </div>
+
+        <!-- 结果区 -->
+        <div id="result-wrap" class="glass-panel">
+          <div id="result-head">
+            <span class="rh-name">名称</span>
+            <span class="rh-size">大小</span>
+            <span class="rh-date">修改时间</span>
+            <span class="rh-path">路径</span>
+          </div>
+          <div id="result-list"></div>
+          <div id="empty-state" hidden style="display:none">
+            <div class="empty-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4"><circle cx="10.5" cy="10.5" r="6.2"/><path d="M15 15l5 5" stroke-linecap="round"/><path d="M8 10.5h5" stroke-linecap="round"/></svg></div>
+            <p id="empty-text">输入关键词开始搜索</p>
+          </div>
+        </div>
+      </main>
+    </div>
+
+    <!-- 状态栏 -->
+    <footer id="statusbar" class="glass-panel">
+      <div id="scan-progress" class="progress" hidden>
+        <div id="progress-bar"></div>
+      </div>
+      <span id="status-text">就绪</span>
+      <span class="spacer"></span>
+      <span id="status-count"></span>
+      <span id="status-size"></span>
+      <span id="status-time"></span>
+    </footer>
+  </div>
+
+  <!-- 右键菜单 -->
+  <div id="ctx-menu" class="glass-panel ctx-menu" hidden></div>
+
+  <script src="js/app.js?v=2"></script>
+</body>
+</html>
