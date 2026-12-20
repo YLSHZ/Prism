@@ -113,6 +113,7 @@
     loadFavs();
     bindScanProgress();
     bindIndexChanged();
+    bindIndexLoaded();
     // 默认选中第一个盘
     if (drives.length) selectRoot(drives[0].letter + ":\\");
     focusSearch();
@@ -193,10 +194,30 @@
       const p = ev.payload;
       if (normRoot(p.root) !== normRoot(state.root)) return;
       clearTimeout(indexEventTimer);
-      indexEventTimer = setTimeout(() => {
+      indexEventTimer = setTimeout(async () => {
         refreshStats();
         doSearch();
+        // 兜底：当前盘已不在加载中却没有清提示时，这里补一次
+        if (!state.scanning) {
+          try {
+            const loading = await invoke("cache_loading", { root: state.root });
+            if (!loading) {
+              const n = await invoke("root_indexed", { root: state.root });
+              if (n > 0) setStatus("索引就绪");
+            }
+          } catch (_) { }
+        }
       }, 200);
+    });
+  }
+
+  /* 全部缓存加载完成：清除「正在加载缓存索引…」提示 */
+  function bindIndexLoaded() {
+    T.event.listen("index://loaded", () => {
+      if (state.scanning) return;
+      invoke("root_indexed", { root: state.root }).then((n) => {
+        if (n > 0) setStatus("索引就绪");
+      }).catch(() => { });
     });
   }
 
@@ -567,6 +588,16 @@
   /* ---------------- 事件绑定 ---------------- */
   function bindEvents() {
     // 窗口控制
+    // 无边框窗口拖拽兜底：data-tauri-drag-region 依赖 start-dragging 权限，
+    // 这里再绑一次 mousedown，确保按住标题栏任意空白处都能拖动窗口。
+    const titlebarEl = $("#titlebar");
+    if (titlebarEl) {
+      titlebarEl.addEventListener("mousedown", (e) => {
+        if (e.button !== 0) return;
+        if (e.target.closest("button, input, textarea, select, .tb-btn")) return;
+        try { win.startDragging(); } catch (_) { }
+      });
+    }
     $("#btn-min").addEventListener("click", () => win.minimize());
     $("#btn-max").addEventListener("click", () => win.toggleMaximize());
     $("#btn-close").addEventListener("click", () => win.close());

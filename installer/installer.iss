@@ -23,8 +23,8 @@
 ; ---- 标识 ----
 AppId={{7C2E9C1A-4B6E-4F3A-9D8B-1A2C3D4E5F60}
 AppName=Prism
-AppVersion=0.1.0
-AppVerName=Prism 0.1.0
+AppVersion=0.1.1
+AppVerName=Prism 0.1.1
 AppPublisher=Prism
 AppPublisherURL=https://github.com/YLSHZ/prism
 AppSupportURL=https://github.com/YLSHZ/prism/issues
@@ -40,11 +40,11 @@ InternalCompressLevel=ultra
 SetupIconFile=..\src-tauri\icons\icon.ico
 UninstallDisplayIcon={app}\prism.exe
 UninstallDisplayName=Prism
-VersionInfoVersion=0.1.0.0
+VersionInfoVersion=0.1.1.0
 VersionInfoCompany=Prism
 VersionInfoDescription=Prism 液态玻璃文件搜索安装程序
 VersionInfoProductName=Prism
-VersionInfoTextVersion=0.1.0
+VersionInfoTextVersion=0.1.1
 CloseApplications=force
 CloseApplicationsFilter=prism.exe
 

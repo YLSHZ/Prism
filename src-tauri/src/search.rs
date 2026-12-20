@@ -39,7 +39,7 @@ const ATTR_REPARSE: u32 = 0x400;
 const UNIX_EPOCH_FILETIME: u64 = 116_444_736_000_000_000;
 
 /// v2 缓存文件魔数
-const CACHE_MAGIC: &[u8; 4] = b"GS2\0";
+const CACHE_MAGIC: &[u8; 4] = b"GS3\0";
 
 /// 增量重扫 git 交换消息：Visited=目录已比对且未变（沿用旧快照），
 /// Snapshot=目录已重建（携带新快照）
@@ -165,6 +165,8 @@ pub fn load_all_caches(app: &tauri::AppHandle) {
                 let _ = app.emit("index://changed", IndexChanged { root: key });
             }
         }
+        // 2.5) 全部缓存加载完成：通知前端清除「正在加载缓存索引」提示
+        let _ = app.emit("index://loaded", IndexChanged { root: String::new() });
         // 3) 对已加载缓存的盘启动实时监听（秒开 + 重启后监听即刻生效）
         engine.watch_all_cached(&app);
         // 4) 缓存过期自动刷新：对非当天生成的缓存盘静默后台增量重扫
@@ -334,9 +336,9 @@ fn enumerate_dir(
                     _ => String::new(),
                 }
             };
-            let category = categorize(&ext, is_dir).to_string();
-            let size_class = size_classify(len).to_string();
-            let time_class = time_classify(modified, now).to_string();
+            let category = categorize_idx(&ext, is_dir);
+            let size_class = size_class_idx(len);
+            let _ = now;
 
             let display = if display_dir.is_empty() {
                 name.clone()
@@ -350,15 +352,12 @@ fn enumerate_dir(
             if !skip {
                 entries.push(FileEntry {
                     path: display.clone(),
-                    name: name.clone(),
-                    ext,
                     size: len,
                     modified,
                     is_dir,
+                    hidden: is_hid,
                     category,
                     size_class,
-                    time_class,
-                    hidden: is_hid,
                 });
             }
 
@@ -411,17 +410,16 @@ impl SearchEngine {
 
     /// 由目录快照重建平铺条目视图
     fn rebuild_flat(ri: &mut RootIndex) {
-        let mut out: Vec<FileEntry> = Vec::with_capacity(ri.entries.capacity());
-        for snap in ri.dirs.values() {
-            out.extend(snap.entries.iter().cloned());
-        }
-        ri.entries = out;
+        // 内存优化：不再复制一份平铺条目（旧实现会多占一份与快照等量的内存）。
+        // 搜索与统计直接遍历 dirs，这里只复位状态。
+        ri.entries = Vec::new();
         ri.stats = None;
         ri.dirty = false;
     }
 
     /// 目录快照被实时监听更新后，平铺视图为脏：读取前惰性重建一次，
     /// 避免高频文件事件时每批都全量克隆铺垫条目（事件风暴下消耗可控）。
+    #[allow(dead_code)]
     fn ensure_flat(ri: &mut RootIndex) {
         if ri.dirty {
             Self::rebuild_flat(ri);
@@ -534,9 +532,8 @@ impl SearchEngine {
         let idx = self.indexes.lock().unwrap();
         match idx.get(&key) {
             Some(slot) => {
-                let mut ri = slot.lock().unwrap();
-                Self::ensure_flat(&mut ri);
-                ri.entries.len()
+                let ri = slot.lock().unwrap();
+                ri.dirs.values().map(|s| s.entries.len()).sum()
             }
             None => 0,
         }
@@ -611,10 +608,12 @@ impl SearchEngine {
                     .unwrap()
                     .push_back((root_abs.clone(), root_display.clone()));
 
+                // CPU 优化：扫描是 I/O 密集型，占满全部核心会把 CPU 顶到 100%。
+                // 取核心数一半、上限 8，吞吐基本不变，同时给界面与系统留出余量。
                 let workers = std::thread::available_parallelism()
-                    .map(|n| n.get())
+                    .map(|n| (n.get() / 2).max(2))
                     .unwrap_or(8)
-                    .clamp(2, 16);
+                    .clamp(2, 8);
 
                 let mut worker_handles = Vec::new();
                 for _ in 0..workers {
@@ -755,7 +754,7 @@ impl SearchEngine {
                 Self::rebuild_flat(&mut ri);
                 ri.done = true;
                 ri.stats = None;
-                let total = ri.entries.len();
+                let total: usize = ri.dirs.values().map(|s| s.entries.len()).sum();
                 this.write_cache_v2(&key, &ri.dirs);
                 drop(ri);
                 let elapsed = started.elapsed().as_millis();
@@ -793,8 +792,9 @@ impl SearchEngine {
         };
         // 读取前惰性同步监听事件：目录快照有新变更时这里重建一次（非每批事件都重建）
         let mut ri = slot.lock().unwrap();
-        Self::ensure_flat(&mut ri);
-        let entries = &ri.entries;
+        ri.dirty = false;
+        let entries: Vec<&FileEntry> =
+            ri.dirs.values().flat_map(|s| s.entries.iter()).collect();
         result.indexed = entries.len();
         if entries.is_empty() {
             return result;
@@ -816,6 +816,7 @@ impl SearchEngine {
         };
 
         let include_hidden = opts.include_hidden.unwrap_or(false);
+        let now = Local::now().timestamp();
         let kind = opts.kind.as_deref().unwrap_or("all");
         let category = opts.category.as_deref().unwrap_or("all").to_string();
         let size_class = opts.size_class.as_deref().unwrap_or("all").to_string();
@@ -823,7 +824,7 @@ impl SearchEngine {
         let ext = opts.ext.as_deref().unwrap_or("").to_lowercase();
 
         let mut matched: Vec<&FileEntry> = entries
-            .par_iter()
+            .into_par_iter()
             .filter(|e| {
                 if !include_hidden && e.hidden {
                     return false;
@@ -834,28 +835,28 @@ impl SearchEngine {
                 if kind == "dir" && !e.is_dir {
                     return false;
                 }
-                if category != "all" && e.category != category {
+                if category != "all" && e.category_name() != category.as_str() {
                     return false;
                 }
-                if size_class != "all" && e.size_class != size_class {
+                if size_class != "all" && e.size_class_name() != size_class.as_str() {
                     return false;
                 }
-                if time_class != "all" && e.time_class != time_class {
+                if time_class != "all" && e.time_class_name(now) != time_class.as_str() {
                     return false;
                 }
-                if !ext.is_empty() && !e.ext.eq_ignore_ascii_case(&ext) {
+                if !ext.is_empty() && !e.ext().eq_ignore_ascii_case(ext.as_str()) {
                     return false;
                 }
                 if !query.is_empty() {
                     if let Some(re) = &re {
                         // 正则已 case_insensitive 构建，直接匹配
-                        if !re.is_match(&e.name) {
+                        if !re.is_match(e.name()) {
                             return false;
                         }
                     } else {
                         // 空格分词：全部命中（零分配 ASCII 不敏感匹配）
                         for token in query.split_whitespace() {
-                            if !contains_ascii_ci(&e.name, token) {
+                            if !contains_ascii_ci(e.name(), token) {
                                 return false;
                             }
                         }
@@ -873,8 +874,8 @@ impl SearchEngine {
             let ord = match sort_by {
                 "size" => a.size.cmp(&b.size),
                 "date" => a.modified.cmp(&b.modified),
-                "ext" => a.ext.cmp(&b.ext),
-                _ => cmp_ascii_ci(&a.name, &b.name),
+                "ext" => a.ext().cmp(b.ext()),
+                _ => cmp_ascii_ci(a.name(), b.name()),
             };
             if desc {
                 ord.reverse()
@@ -894,7 +895,7 @@ impl SearchEngine {
             matched.sort_unstable_by(cmp);
         }
 
-        result.items = matched.iter().map(|e| (*e).clone()).collect();
+        result.items = matched.iter().map(|e| e.to_out(now)).collect();
         result.total = total;
         result.truncated = truncated;
         result.elapsed_ms = t0.elapsed().as_millis();
@@ -909,48 +910,48 @@ impl SearchEngine {
             idx.get(&key).cloned()
         }?;
         let mut ri = slot.lock().unwrap();
-        Self::ensure_flat(&mut ri);
-        if ri.entries.is_empty() {
+        ri.dirty = false;
+        if ri.dirs.is_empty() {
             return None;
         }
         // 缓存命中：索引未变更时避免重复全量遍历
         if let Some(ref cached) = ri.stats {
             return Some(cached.clone());
         }
-        let entries = &ri.entries;
-        let mut cat: HashMap<String, (usize, u64)> = HashMap::new();
-        let mut size: HashMap<String, (usize, u64)> = HashMap::new();
-        let mut time: HashMap<String, (usize, u64)> = HashMap::new();
+        let now = Local::now().timestamp();
+        let mut cat: HashMap<&'static str, (usize, u64)> = HashMap::new();
+        let mut size: HashMap<&'static str, (usize, u64)> = HashMap::new();
+        let mut time: HashMap<&'static str, (usize, u64)> = HashMap::new();
         let mut extm: HashMap<String, usize> = HashMap::new();
         let mut total_size: u64 = 0;
-        for e in entries.iter() {
-            total_size += e.size;
-            if let Some(c) = cat.get_mut(&e.category) {
+        let mut total_count: usize = 0;
+        for snap in ri.dirs.values() {
+            for e in snap.entries.iter() {
+                total_count += 1;
+                total_size += e.size;
+                let c = cat.entry(e.category_name()).or_insert((0, 0));
                 c.0 += 1;
                 c.1 += e.size;
-            } else {
-                cat.insert(e.category.clone(), (1, e.size));
-            }
-            if let Some(c) = size.get_mut(&e.size_class) {
-                c.0 += 1;
-                c.1 += e.size;
-            } else {
-                size.insert(e.size_class.clone(), (1, e.size));
-            }
-            if let Some(c) = time.get_mut(&e.time_class) {
-                c.0 += 1;
-                c.1 += e.size;
-            } else {
-                time.insert(e.time_class.clone(), (1, e.size));
-            }
-            if !e.ext.is_empty() {
-                *extm.entry(e.ext.clone()).or_insert(0) += 1;
+                let sz = size.entry(e.size_class_name()).or_insert((0, 0));
+                sz.0 += 1;
+                sz.1 += e.size;
+                let t = time.entry(e.time_class_name(now)).or_insert((0, 0));
+                t.0 += 1;
+                t.1 += e.size;
+                let ex = e.ext();
+                if !ex.is_empty() {
+                    *extm.entry(ex.to_string()).or_insert(0) += 1;
+                }
             }
         }
-        let to_v = |m: HashMap<String, (usize, u64)>| -> Vec<CategoryCount> {
+        let to_v = |m: HashMap<&'static str, (usize, u64)>| -> Vec<CategoryCount> {
             let mut v: Vec<CategoryCount> = m
                 .into_iter()
-                .map(|(name, (count, size))| CategoryCount { name, count, size })
+                .map(|(name, (count, size))| CategoryCount {
+                    name: name.to_string(),
+                    count,
+                    size,
+                })
                 .collect();
             v.sort_by(|a, b| b.count.cmp(&a.count));
             v
@@ -968,7 +969,7 @@ impl SearchEngine {
             ext_groups.truncate(12);
         }
         let st = SearchStats {
-            total: entries.len(),
+            total: total_count,
             total_size,
             elapsed_ms: 0,
             categories: to_v(cat),

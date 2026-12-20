@@ -61,3 +61,8 @@ verify_*.js
 # === 本地工作文档与发布工具（不入库） ===
 GlassSearch-*.md
 scripts/publish-to-github.ps1
+
+# === 本地调试脚本 ===
+scripts/patch_*.py
+scripts/drag_test.ps1
+scripts/take_shot*.ps1
