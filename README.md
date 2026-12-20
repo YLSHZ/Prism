@@ -90,8 +90,7 @@ python installer/gen_assets.py
 
 ## 下载
 
-预编译安装包发布在 [Releases](https://github.com/YLSHZ/prism/releases)。安装包不进仓库——GitHub 对仓库内单文件有 100 MiB 硬限制，二进制产物一律走 Releases（单个附件上限 2 GiB）。
-
+预编译安装包发布在 [Releases](https://github.com/YLSHZ/prism/releases)。
 ## 性能设计要点
 
 早期版本有三个明显卡顿，现已针对性处理：
