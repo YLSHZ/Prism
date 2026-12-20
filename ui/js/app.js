@@ -121,7 +121,7 @@
   }
 
   /* ============================================================
-     任务栏搜索框开关（墨滴开关：墨色从左下圆点扩散填充）
+     搜索框开关（墨滴开关：墨色从左下圆点扩散填充）
      ============================================================ */
   async function initSearchboxSwitch() {
     const btn = $("#sw-searchbox");
@@ -134,7 +134,7 @@
       const next = btn.getAttribute("aria-checked") !== "true";
       btn.setAttribute("aria-checked", next ? "true" : "false");
       try { await invoke("set_searchbox_enabled", { enabled: next }); } catch (_) { }
-      setStatus(next ? "任务栏搜索框已开启" : "任务栏搜索框已关闭");
+      setStatus(next ? "搜索框已开启" : "搜索框已关闭");
     });
   }
 
@@ -372,74 +372,116 @@
     saveHistory();
   }
 
-  function renderResults(res) {
-    resultsShown = res.items || [];
-    state.total = res.total || 0;
-    state.truncated = !!res.truncated;
-    const list = $("#result-list");
-    if (!resultsShown.length) {
-      list.innerHTML = "";
-      showEmpty(state.query ? "没有找到匹配项" : "输入关键词开始搜索");
-      return;
-    }
-    hideEmpty();
-    list.innerHTML = resultsShown.map((it, i) => `
+  /* 渲染：分批插入（首批 120 行，其余每帧 160 行），避免一次性长任务造成卡顿 */
+  let renderSeq = 0;
+  const byPath = new Map();
+  function rowHtml(it, i) {
+    return `
       <div class="result-row ${state.selection.has(it.path) ? "selected" : ""} ${i < 24 ? "anim" : ""}" data-path="${esc(it.path)}">
         <span class="row-ico cat-${esc(it.category)}">${iconFor(it)}</span>
         <span class="row-name" title="${esc(it.path)}">${esc(it.name)}${it.is_dir ? '<span class="sub">文件夹</span>' : it.ext ? '<span class="sub">.' + esc(it.ext) + "</span>" : ""}</span>
         <span class="row-size">${it.is_dir ? "—" : fmtSize(it.size)}</span>
         <span class="row-date">${fmtDate(it.modified)}</span>
         <span class="row-path" title="${esc(it.path)}">${esc(it.path)}</span>
-      </div>`).join("");
-    bindResultEvents();
-    // 显示"加载更多"
+      </div>`;
+  }
+  function appendLoadMore(list) {
     const more = document.getElementById("load-more-wrap");
     if (more) more.remove();
-    if (state.truncated) {
-      const wrap = document.createElement("div");
-      wrap.id = "load-more-wrap";
-      wrap.style.cssText = "display:flex;justify-content:center;padding:10px 0 4px";
-      const b = document.createElement("button");
-      b.className = "btn-glass";
-      b.textContent = `加载更多（已显示 ${state.limit} / ${state.total.toLocaleString()}）`;
-      b.addEventListener("click", () => { state.limit += LIMIT_STEP; doSearch(); });
-      wrap.appendChild(b);
-      list.appendChild(wrap);
+    if (!state.truncated) return;
+    const wrap = document.createElement("div");
+    wrap.id = "load-more-wrap";
+    wrap.style.cssText = "display:flex;justify-content:center;padding:10px 0 4px";
+    const b = document.createElement("button");
+    b.className = "btn-glass";
+    b.textContent = `加载更多（已显示 ${state.limit} / ${state.total.toLocaleString()}）`;
+    b.addEventListener("click", () => { state.limit += LIMIT_STEP; doSearch(); });
+    wrap.appendChild(b);
+    list.appendChild(wrap);
+  }
+  function renderResults(res) {
+    const t0 = performance.now();
+    const seq = ++renderSeq;
+    // 一次性事件委托（幂等）：保证单击结果弹出快捷菜单
+    bindResultEvents();
+    resultsShown = res.items || [];
+    byPath.clear();
+    for (const it of resultsShown) byPath.set(it.path, it);
+    state.total = res.total || 0;
+    state.truncated = !!res.truncated;
+    const list = $("#result-list");
+    if (!resultsShown.length) {
+      list.innerHTML = "";
+      appendLoadMore(list);
+      showEmpty(state.query ? "没有找到匹配项" : "输入关键词开始搜索");
+      return;
     }
+    hideEmpty();
+    const FIRST = 120, STEP = 160;
+    list.innerHTML = resultsShown.slice(0, FIRST).map(rowHtml).join("");
+    let idx = Math.min(FIRST, resultsShown.length);
+    const finish = () => {
+      if (seq !== renderSeq) return;
+      appendLoadMore(list);
+      window.__perf = {
+        seq: seq,
+        rows: resultsShown.length,
+        render_ms: Math.round(performance.now() - t0),
+        dom_rows: list.querySelectorAll(".result-row").length
+      };
+    };
+    if (idx >= resultsShown.length) { finish(); return; }
+    const step = () => {
+      if (seq !== renderSeq) return;
+      const end = Math.min(idx + STEP, resultsShown.length);
+      list.insertAdjacentHTML("beforeend", resultsShown.slice(idx, end).map((it, k) => rowHtml(it, idx + k)).join(""));
+      idx = end;
+      if (idx < resultsShown.length) requestAnimationFrame(step);
+      else finish();
+    };
+    requestAnimationFrame(step);
   }
 
+  /* 事件委托：列表只绑定一次，避免每行 3 个监听器（1410 行 => 4230 个） */
   function bindResultEvents() {
-    // path -> entry 索引，避免对每行做 O(n) 查找
-    const byPath = new Map(resultsShown.map((r) => [r.path, r]));
-    $$("#result-list .result-row").forEach((row) => {
+    const list = $("#result-list");
+    if (list.dataset.bound) return;
+    list.dataset.bound = "1";
+    list.addEventListener("click", (e) => {
+      const row = e.target.closest(".result-row");
+      if (!row) return;
       const path = row.dataset.path;
-      const entry = byPath.get(path);
-      // 单击：单选
-      row.addEventListener("click", (e) => {
-        if (e.ctrlKey) {
-          if (state.selection.has(path)) state.selection.delete(path); else state.selection.add(path);
-        } else {
-          state.selection = new Set([path]);
-        }
-        updateSelectionUI();
-        // 单击：弹出快捷菜单（打开 / 定位 / 复制路径）
-        showQuickMenu(e.clientX, e.clientY, entry);
-      });
-      // 双击：直接打开
-      row.addEventListener("dblclick", () => { closeQuickMenu(); openPath(path); });
-      // 右键菜单
-      row.addEventListener("contextmenu", (e) => {
-        e.preventDefault();
-        const selected = state.selection.has(path) ? Array.from(state.selection) : [path];
-        if (!state.selection.has(path)) { state.selection = new Set([path]); updateSelectionUI(); }
-        showCtxMenu(e.clientX, e.clientY, selected, entry);
-      });
+      if (e.ctrlKey) {
+        if (state.selection.has(path)) state.selection.delete(path); else state.selection.add(path);
+      } else {
+        state.selection = new Set([path]);
+      }
+      updateSelectionUI();
+      showQuickMenu(e.clientX, e.clientY, byPath.get(path));
+    });
+    list.addEventListener("dblclick", (e) => {
+      const row = e.target.closest(".result-row");
+      if (!row) return;
+      closeQuickMenu();
+      openPath(row.dataset.path);
+    });
+    list.addEventListener("contextmenu", (e) => {
+      const row = e.target.closest(".result-row");
+      if (!row) return;
+      e.preventDefault();
+      const path = row.dataset.path;
+      if (!state.selection.has(path)) { state.selection = new Set([path]); updateSelectionUI(); }
+      showCtxMenu(e.clientX, e.clientY, Array.from(state.selection), byPath.get(path));
     });
   }
+  let lastSelected = new Set();
   function updateSelectionUI() {
-    $$("#result-list .result-row").forEach((row) => {
-      row.classList.toggle("selected", state.selection.has(row.dataset.path));
-    });
+    for (const row of $$("#result-list .result-row")) {
+      const p = row.dataset.path;
+      const is = state.selection.has(p);
+      if (lastSelected.has(p) !== is) row.classList.toggle("selected", is);
+    }
+    lastSelected = new Set(state.selection);
   }
 
   /* ---------------- 右键菜单 ---------------- */

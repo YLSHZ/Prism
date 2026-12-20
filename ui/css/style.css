@@ -6,7 +6,7 @@
   /* —— 玻璃材质 —— */
   --lg-glass: linear-gradient(145deg, rgba(255,255,255,.16), rgba(255,255,255,.05) 42%, rgba(255,255,255,.02));
   --lg-glass-strong: linear-gradient(150deg, rgba(255,255,255,.22), rgba(255,255,255,.08) 45%, rgba(255,255,255,.04));
-  --lg-blur: 26px;
+  --lg-blur: 18px;
   --lg-saturate: 180%;
   --lg-glass-bend: .8;            /* 边缘折射强度（装饰） */
   --lg-glass-dispersion: .6;      /* 边缘色散 */
@@ -110,7 +110,7 @@ body {
   border: 1px solid rgba(255,255,255,.28); border-radius: 8px; box-shadow: inset 0 1px 0 rgba(255,255,255,.35); }
 .tb-logo svg { width: 15px; height: 15px; }
 .tb-title { font-size: 13.5px; font-weight: 650; letter-spacing: .2px; }
-.tb-sub { font-size: 11.5px; color: var(--lg-foreground-3); margin-left: 2px; }
+.tb-sub { display: none; }
 .tb-actions { display: flex; gap: 2px; }
 .tb-btn {
   width: 34px; height: 28px; display: grid; place-items: center; border: none; border-radius: 8px; cursor: default;
@@ -268,6 +268,9 @@ body {
 .result-row {
   display: flex; align-items: center; gap: 12px; padding: 7px 10px; border-radius: 11px; cursor: default;
   border: 1px solid transparent; color: var(--lg-foreground); transition: background .12s ease, border-color .12s ease;
+  /* 屏外行跳过布局与绘制：上千行结果时滚动不掉帧 */
+  content-visibility: auto;
+  contain-intrinsic-size: 0 46px;
 }
 .result-row.anim { animation: rowIn .2s ease both; }
 @keyframes rowIn { from { opacity: 0; transform: translateY(5px); } to { opacity: 1; transform: none; } }
@@ -310,6 +313,12 @@ body {
    ============================================================ */
 .pop-menu, .ctx-menu {
   position: fixed; z-index: 999; min-width: 176px; padding: 5px; border-radius: 14px;
+  /* 不透明深色底：避免菜单透出背后结果列表 */
+  background-color: rgba(13, 19, 38, .985);
+  background-image: linear-gradient(160deg, rgba(255,255,255,.16), rgba(255,255,255,.05) 45%, rgba(255,255,255,.02));
+  border: 1px solid rgba(255,255,255,.2);
+  backdrop-filter: blur(18px) saturate(160%);
+  -webkit-backdrop-filter: blur(18px) saturate(160%);
   box-shadow: inset 0 1px 0 rgba(255,255,255,.2), var(--shadow-float);
   animation: popIn .16s cubic-bezier(.3, 1.3, .5, 1) both;
 }

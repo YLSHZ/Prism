@@ -316,11 +316,40 @@ fn settings_set(key: &str, val: serde_json::Value) {
 // ---------------- 任务栏搜索框 ----------------
 
 const SEARCHBOX_LABEL: &str = "searchbox";
-/// 搜索框与任务栏之间、以及任务栏本身的留白（逻辑像素）
-const SEARCHBOX_BOTTOM_MARGIN: f64 = 10.0;
-const TASKBAR_HEIGHT: f64 = 48.0;
+/// 灵动岛距屏幕顶部的留白（逻辑像素）
+const SEARCHBOX_TOP_MARGIN: f64 = 8.0;
 
-/// 把搜索框摆到当前显示器底部居中（任务栏上方）
+/// 强制不进任务栏：清除 WS_EX_APPWINDOW、加 WS_EX_TOOLWINDOW。
+/// 仅靠 skip_taskbar 在窗口未响应恢复/重映射后可能重新出现任务栏图标。
+#[cfg(windows)]
+fn hide_from_taskbar(w: &tauri::WebviewWindow) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetWindowLongPtrW, SetWindowLongPtrW, SetWindowPos, GWL_EXSTYLE, SWP_FRAMECHANGED,
+        SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
+    };
+    if let Ok(hwnd) = w.hwnd() {
+        let h = hwnd.0 as *mut core::ffi::c_void;
+        unsafe {
+            let ex = GetWindowLongPtrW(h, GWL_EXSTYLE);
+            let want = (ex | WS_EX_TOOLWINDOW as isize) & !(WS_EX_APPWINDOW as isize);
+            if want != ex {
+                SetWindowLongPtrW(h, GWL_EXSTYLE, want);
+            }
+            // 让扩展样式立即生效，避免被后续显示/尺寸变更覆盖后仍被任务栏收录
+            SetWindowPos(
+                h,
+                core::ptr::null_mut(),
+                0, 0, 0, 0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+            );
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn hide_from_taskbar(_w: &tauri::WebviewWindow) {}
+
+/// 把搜索框摆到当前显示器顶部居中（灵动岛位置）
 fn place_searchbox(w: &tauri::WebviewWindow) {
     let Ok(Some(monitor)) = w.current_monitor() else {
         return;
@@ -329,23 +358,30 @@ fn place_searchbox(w: &tauri::WebviewWindow) {
     let scale = monitor.scale_factor();
     let area = monitor.position();
     let msize = monitor.size();
-    let bottom_gap = ((SEARCHBOX_BOTTOM_MARGIN + TASKBAR_HEIGHT) * scale) as i32;
     let x = area.x + (msize.width as i32 - size.width as i32) / 2;
-    let y = area.y + msize.height as i32 - size.height as i32 - bottom_gap;
+    let y = area.y + (SEARCHBOX_TOP_MARGIN * scale) as i32;
+    // 工具窗口样式：不进任务栏（窗口未响应恢复后也不应出现任务栏图标）
+    let _ = w.set_skip_taskbar(true);
+    hide_from_taskbar(w);
     let _ = w.set_position(tauri::PhysicalPosition::new(x, y));
 }
 
-/// 调整搜索框窗口高度，保持底边不动（结果面板向上展开）
+/// 调整搜索框窗口尺寸：顶边固定、水平居中，结果面板向下展开
 #[tauri::command]
-fn set_searchbox_height(win: tauri::WebviewWindow, height: f64) {
-    let Ok(size) = win.outer_size() else { return };
-    let Ok(pos) = win.outer_position() else { return };
-    let scale = win.scale_factor().unwrap_or(1.0);
-    let bottom = pos.y + size.height as i32;
-    let new_h = (height.max(56.0) * scale).round() as u32;
-    let new_y = bottom - new_h as i32;
-    let _ = win.set_size(tauri::PhysicalSize::new(size.width, new_h));
-    let _ = win.set_position(tauri::PhysicalPosition::new(pos.x, new_y));
+fn set_searchbox_size(win: tauri::WebviewWindow, width: f64, height: f64) {
+    let Ok(Some(monitor)) = win.current_monitor() else { return };
+    let scale = monitor.scale_factor();
+    let area = monitor.position();
+    let msize = monitor.size();
+    let w = (width.max(120.0) * scale).round() as u32;
+    let h = (height.max(28.0) * scale).round() as u32;
+    let x = area.x + (msize.width as i32 - w as i32) / 2;
+    let y = area.y + (SEARCHBOX_TOP_MARGIN * scale) as i32;
+    // 尺寸变化后重申不进任务栏
+    let _ = win.set_skip_taskbar(true);
+    hide_from_taskbar(&win);
+    let _ = win.set_size(tauri::PhysicalSize::new(w, h));
+    let _ = win.set_position(tauri::PhysicalPosition::new(x, y));
 }
 
 /// 手动拖动搜索框（透明置顶的 layered 窗口上用系统 HTCAPTION 拖动不稳定）
@@ -369,7 +405,10 @@ fn set_searchbox_enabled(app: tauri::AppHandle, enabled: bool) {
     if let Some(w) = app.get_webview_window(SEARCHBOX_LABEL) {
         if enabled {
             place_searchbox(&w);
+            let _ = w.set_skip_taskbar(true);
+            hide_from_taskbar(&w);
             let _ = w.show();
+            hide_from_taskbar(&w);
         } else {
             let _ = w.hide();
         }
@@ -477,6 +516,8 @@ pub fn run() {
                 if let Some(w) = app.get_webview_window(SEARCHBOX_LABEL) {
                     place_searchbox(&w);
                     let _ = w.show();
+                    // show 会重算窗口样式，显示后再设一次工具窗口样式
+                    hide_from_taskbar(&w);
                 }
             }
             // 启动时把焦点留在主窗口，避免搜索框抢焦点
@@ -509,7 +550,7 @@ pub fn run() {
             history_add,
             history_remove,
             history_clear,
-            set_searchbox_height,
+            set_searchbox_size,
             move_searchbox,
             get_searchbox_enabled,
             set_searchbox_enabled,
